@@ -195,9 +195,12 @@ export function deletePlannedExpense(token: string, id: number) {
   return request<void>(`/planned-expenses/${id}`, { method: "DELETE", headers: authHeader(token) });
 }
 
-/** Đánh dấu đã chi: backend tạo giao dịch chi thật vào hôm nay. */
+/**
+ * Đánh dấu đã chi (vào hôm nay): khoản chi thường → backend tạo giao dịch chi thật;
+ * khoản trả nợ → backend ghi một lần trả vào khoản vay đã chọn (tổng nợ giảm).
+ */
 export function payPlannedExpense(token: string, id: number) {
-  return request<FamilyTransaction>(`/planned-expenses/${id}/pay`, { method: "POST", headers: authHeader(token) });
+  return request<PlannedExpense>(`/planned-expenses/${id}/pay`, { method: "POST", headers: authHeader(token) });
 }
 
 // ----- Tiết kiệm -----

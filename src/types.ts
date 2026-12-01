@@ -155,10 +155,10 @@ export type SpendingStats = {
   months: MonthTotal[];
 };
 
-/** Khoản đã biết trước sẽ phải chi. */
+/** Khoản đã biết trước sẽ phải chi. Có loanId → khoản trả nợ cho khoản vay đó. */
 export type PlannedExpense = {
   id: number;
-  categoryId: number;
+  categoryId: number | null;
   categoryName: string;
   targetId: number | null;
   targetName: string;
@@ -166,14 +166,18 @@ export type PlannedExpense = {
   note: string;
   dueOn: string;
   overdue: boolean;
+  loanId: number | null;
+  /** Tên người cho vay (chỉ với khoản trả nợ). */
+  loanName: string | null;
 };
 
 export type PlannedExpenseInput = {
-  categoryId: number;
+  categoryId: number | null;
   targetId: number | null;
   amount: number;
   note: string;
   dueOn: string;
+  loanId: number | null;
 };
 
 export type ContributionType = "DEPOSIT" | "WITHDRAW";
@@ -252,6 +256,8 @@ export type Loan = {
   repaid: number;
   remaining: number;
   paidOff: boolean;
+  /** Đã lên lịch trả trong "Khoản sắp phải chi" nhưng chưa trả. */
+  scheduled: number;
   repayments: LoanRepayment[];
 };
 

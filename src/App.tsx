@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent,
 import AdminPanel from "./AdminPanel";
 import AnalyticsPanel from "./AnalyticsPanel";
 import CategoriesPanel from "./CategoriesPanel";
-import PlannedExpensesPanel from "./PlannedExpensesPanel";
+import PlannedExpensesPanel, { PlannedRow, payConfirmMessage } from "./PlannedExpensesPanel";
 import SavingsPanel from "./SavingsPanel";
 import GoldPanel from "./GoldPanel";
 import LoansPanel from "./LoansPanel";
@@ -30,6 +30,7 @@ import {
   leaveFamily,
   getPlannedExpenses,
   getPlanningSummary,
+  payPlannedExpense,
   setViewingFamily,
   getSpendingTargets,
   getTransactionCategories,
@@ -525,7 +526,9 @@ function Dashboard({
   const [page, navigate] = usePage();
   const [drawerOpen, setDrawerOpen] = useState(false);
   /** Ô tổng đang được bấm mở chi tiết (danh sách thu, danh sách chi, hoặc cách tính tiền trong ví). */
-  const [summaryDetail, setSummaryDetail] = useState<"income" | "expense" | "wallet" | null>(null);
+  const [summaryDetail, setSummaryDetail] = useState<"income" | "expense" | "wallet" | "planned" | null>(null);
+  const [plannedNotice, setPlannedNotice] = useState("");
+  const [plannedError, setPlannedError] = useState("");
   const [collapsed, setCollapsed] = useState(() => {
     try {
       return localStorage.getItem("nhaminh_sidebar_collapsed") === "1";
@@ -722,8 +725,27 @@ function Dashboard({
   const isCurrentMonth = monthKey === currentMonthKey;
 
   /** Bấm vào ô tổng: mở/đóng phần chi tiết bên dưới. */
-  function toggleDetail(kind: "income" | "expense" | "wallet") {
+  function toggleDetail(kind: "income" | "expense" | "wallet" | "planned") {
+    setPlannedNotice("");
+    setPlannedError("");
     setSummaryDetail((current) => (current === kind ? null : kind));
+  }
+
+  /** "Đã chi" / "Đã trả" ngay trong ô chi tiết khoản sắp chi ở Tổng quan. */
+  async function handlePayPlannedFromOverview(item: PlannedExpense) {
+    if (!window.confirm(payConfirmMessage(item))) return;
+    setPlannedNotice("");
+    setPlannedError("");
+    try {
+      await payPlannedExpense(token, item.id);
+      setPlannedItems((current) => current.filter((entry) => entry.id !== item.id));
+      setPlannedNotice(item.loanId !== null
+        ? `Đã trả ${formatCurrency(item.amount)} cho khoản vay ${item.loanName ?? ""}, tổng nợ đã giảm tương ứng.`
+        : `Đã chuyển "${item.note}" thành khoản chi hôm nay.`);
+      handlePlannedChanged();
+    } catch (requestError) {
+      setPlannedError(requestError instanceof Error ? requestError.message : "Không ghi nhận được.");
+    }
   }
   const cardButtonProps = (onActivate: () => void) => ({
     role: "button" as const,
@@ -1051,11 +1073,17 @@ function Dashboard({
             <strong className="amount amount-expense">{expenseTotal > 0 ? "-" : ""}{formatCurrency(expenseTotal)}</strong>
             <p className="card-caption">{monthExpenses.length} khoản chi · bấm để xem danh sách</p>
           </article>
-          <article className="summary-card">
+          <article
+            className={`summary-card summary-clickable${summaryDetail === "planned" ? " summary-active" : ""}`}
+            aria-expanded={summaryDetail === "planned"}
+            {...cardButtonProps(() => toggleDetail("planned"))}
+          >
             <div className="card-heading"><span>Khoản sắp phải chi</span><span className="summary-symbol planned-symbol">◔</span></div>
             <strong className="amount">{formatCurrency(pendingTotal)}</strong>
             <p className="card-caption">
-              {planning?.pendingCount ? `${planning.pendingCount} khoản đã biết trước, chưa chi` : "Chưa có khoản nào sắp chi"}
+              {planning?.pendingCount
+                ? `${planning.pendingCount} khoản đã biết trước, chưa chi · bấm để xem danh sách`
+                : "Chưa có khoản nào sắp chi · bấm để thêm"}
             </p>
           </article>
           <article
@@ -1117,6 +1145,36 @@ function Dashboard({
             </section>
           );
         })()}
+
+        {summaryDetail === "planned" && (
+          <section className="content-card summary-detail" aria-label="Danh sách khoản sắp phải chi">
+            <div className="section-heading">
+              <div>
+                <span className="eyebrow">ĐÃ BIẾT TRƯỚC · CHƯA CHI</span>
+                <h2>Khoản sắp phải chi · {formatCurrency(plannedItems.reduce((sum, item) => sum + item.amount, 0))}</h2>
+              </div>
+              <div className="summary-detail-tools">
+                <button type="button" className="button button-install" onClick={() => goTo("planned")}>+ Thêm / Sửa</button>
+                <button type="button" className="button button-install" onClick={() => setSummaryDetail(null)}>Đóng</button>
+              </div>
+            </div>
+            {plannedError && <div className="form-error" role="alert">{plannedError}</div>}
+            {plannedNotice && <div className="form-success" role="status">{plannedNotice}</div>}
+            {plannedItems.length === 0 ? (
+              <p className="transaction-empty">
+                Chưa có khoản nào sắp phải chi.{" "}
+                <button type="button" className="link-button inline" onClick={() => goTo("planned")}>Thêm khoản sắp chi</button>
+                {" "}(chi tiêu hoặc trả nợ khoản vay).
+              </p>
+            ) : (
+              <ul className="planned-list">
+                {plannedItems.map((item) => (
+                  <PlannedRow key={item.id} item={item} onPay={() => void handlePayPlannedFromOverview(item)} />
+                ))}
+              </ul>
+            )}
+          </section>
+        )}
 
         {summaryDetail === "wallet" && (
           <section className="content-card summary-detail" aria-label="Cách tính tiền trong ví">
@@ -1412,11 +1470,13 @@ function Dashboard({
                   <div className="transaction-type-mark planned-mark" aria-hidden="true">◷</div>
                   <div className="transaction-description">
                     <strong>
-                      {item.categoryName}
-                      <em className="transaction-target-tag">{item.targetName}</em>
-                      <em className="planned-tag">{item.dueOn <= todayKey ? "Đến hạn hôm nay" : "Sắp phải chi"}</em>
+                      {item.loanId !== null ? `Trả nợ ${item.loanName ?? ""}` : item.categoryName}
+                      {item.loanId === null && <em className="transaction-target-tag">{item.targetName}</em>}
+                      <em className="planned-tag">{item.dueOn <= todayKey ? "Đến hạn hôm nay" : item.loanId !== null ? "Sắp phải trả" : "Sắp phải chi"}</em>
                     </strong>
-                    <span>{item.note} · tự ghi thành khoản chi vào ngày này</span>
+                    <span>
+                      {item.note} · {item.loanId !== null ? "tự ghi thành lần trả nợ vào ngày này" : "tự ghi thành khoản chi vào ngày này"}
+                    </span>
                   </div>
                   <strong className="transaction-amount planned-total">-{formatCurrency(item.amount)}</strong>
                   <button className="transaction-edit-button" type="button" onClick={() => goTo("planned")}>Xem</button>

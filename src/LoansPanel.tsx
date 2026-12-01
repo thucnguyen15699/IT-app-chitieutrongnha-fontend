@@ -306,6 +306,11 @@ export default function LoansPanel({ token, onChanged }: LoansPanelProps) {
                       : ` · hạn ${formatDate(loan.dueOn)}`
                     : ""}
                 </p>
+                {!loan.paidOff && loan.scheduled > 0 && (
+                  <p className="savings-hint loan-scheduled">
+                    ◷ Đã lên lịch trả {formatCurrency(loan.scheduled)} trong "Khoản sắp phải chi" — bấm "Đã trả" ở đó sẽ tự trừ vào khoản vay này.
+                  </p>
+                )}
 
                 {isRepaying ? (
                   <form className="savings-contribution-form" onSubmit={handleRepay}>

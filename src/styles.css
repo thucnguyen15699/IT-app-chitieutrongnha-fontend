@@ -82,6 +82,10 @@ button { cursor: pointer; }
 .summary-active { border-color: #709274; box-shadow: 0 0 0 2px rgba(112, 146, 116, .25); }
 .summary-detail { margin-top: 16px; }
 .summary-detail .section-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.summary-detail-tools { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.planned-kind { margin-bottom: 12px; }
+.planned-text .planned-loan-tag { margin-left: 0; margin-right: 4px; }
+.loan-scheduled { color: #9a6410; }
 .wallet-formula { margin: 0 0 10px; padding: 0; list-style: none; }
 .wallet-formula li { display: flex; justify-content: space-between; gap: 12px; padding: 10px 2px; border-bottom: 1px dashed #e4e8df; color: #4c5a4d; font-size: 14px; }
 .wallet-formula li b { white-space: nowrap; }
