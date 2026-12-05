@@ -26,6 +26,7 @@ import {
   getAdminFamilies,
   getMyFamilies,
   getMyInvitations,
+  getLoans,
   createFamily,
   leaveFamily,
   getPlannedExpenses,
@@ -45,6 +46,7 @@ import type {
   FamilySummary,
   FamilyTransaction,
   IncomingInvitation,
+  Loan,
   PlannedExpense,
   PlanningSummary,
   SpendingTarget,
@@ -68,6 +70,15 @@ const formatCompactCurrency = (amount: number) => {
 
 /** Gia đình đang chọn (khi một người ở nhiều gia đình), nhớ cho lần mở sau. */
 const FAMILY_KEY = "nhaminh_family_id";
+
+/** Tiền vay (khoản thu) hoặc một lần trả nợ (khoản chi) hiện trong danh sách thu/chi của tháng. */
+type LoanMoneyEntry = { key: string; date: string; title: string; tag: string; note: string | null; amount: number };
+
+/** "2026-12" → "Tháng 12/2026". */
+const formatMonthKey = (key: string) => {
+  const [year, month] = key.split("-");
+  return `Tháng ${Number(month)}/${year}`;
+};
 
 const toMonthInput = (date: Date) =>
   `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
@@ -520,6 +531,7 @@ function Dashboard({
   const [planningVersion, setPlanningVersion] = useState(0);
   const [planning, setPlanning] = useState<PlanningSummary | null>(null);
   const [plannedItems, setPlannedItems] = useState<PlannedExpense[]>([]);
+  const [loans, setLoans] = useState<Loan[]>([]);
   const [categoriesVersion, setCategoriesVersion] = useState(0);
   const [addingCategory, setAddingCategory] = useState(false);
   const [newCategoryName, setNewCategoryName] = useState("");
@@ -541,12 +553,31 @@ function Dashboard({
   const monthKey = toMonthInput(month);
   const currentMonthKey = toMonthInput(new Date());
   const selectedTransactions = transactions.filter((transaction) => transaction.occurredOn === selectedDate);
+  // Tiền vay trong tháng được tính là một khoản thu (ngày vay) và vẫn giữ nguyên khi đã trả nợ;
+  // mỗi lần trả nợ trong tháng là một khoản chi (ngày trả).
+  const monthLoanEntries = useMemo(() => {
+    const incomes: LoanMoneyEntry[] = [];
+    const expenses: LoanMoneyEntry[] = [];
+    for (const loan of loans) {
+      if (loan.borrowedOn.startsWith(monthKey)) {
+        incomes.push({ key: `loan-${loan.id}`, date: loan.borrowedOn, title: `Vay ${loan.lenderName}`, tag: "Khoản vay", note: loan.note, amount: loan.amount });
+      }
+      for (const repayment of loan.repayments) {
+        if (repayment.paidOn.startsWith(monthKey)) {
+          expenses.push({ key: `repay-${repayment.id}`, date: repayment.paidOn, title: `Trả nợ ${loan.lenderName}`, tag: "Trả nợ", note: repayment.note, amount: repayment.amount });
+        }
+      }
+    }
+    return { incomes, expenses };
+  }, [loans, monthKey]);
   const incomeTotal = transactions
     .filter((transaction) => transaction.type === "INCOME")
-    .reduce((total, transaction) => total + transaction.amount, 0);
+    .reduce((total, transaction) => total + transaction.amount, 0)
+    + monthLoanEntries.incomes.reduce((total, entry) => total + entry.amount, 0);
   const expenseTotal = transactions
     .filter((transaction) => transaction.type === "EXPENSE")
-    .reduce((total, transaction) => total + transaction.amount, 0);
+    .reduce((total, transaction) => total + transaction.amount, 0)
+    + monthLoanEntries.expenses.reduce((total, entry) => total + entry.amount, 0);
   const dailyTotals = useMemo(() => {
     const totals = new Map<string, { income: number; expense: number }>();
     for (const transaction of transactions) {
@@ -632,6 +663,17 @@ function Dashboard({
   useEffect(() => {
     getPlannedExpenses(token).then(setPlannedItems).catch(() => setPlannedItems([]));
   }, [token, planningVersion, transactionsVersion]);
+
+  // Khoản vay & các lần trả nợ: để tính vào tổng thu / tổng chi của tháng đang xem.
+  useEffect(() => {
+    let active = true;
+    getLoans(token)
+      .then((overview) => { if (active) setLoans(overview.loans); })
+      .catch(() => { if (active) setLoans([]); });
+    return () => {
+      active = false;
+    };
+  }, [token, planningVersion, statsVersion]);
 
   // Ngăn kéo trên điện thoại: phím Esc để đóng, khóa cuộn trang phía sau khi đang mở.
   useEffect(() => {
@@ -719,6 +761,9 @@ function Dashboard({
   // xem tháng nào cũng là một con số, không đổi theo tháng đang xem.
   const wallet = planning?.wallet ?? null;
   const walletRemaining = wallet?.balance ?? 0;
+  /** Các tháng ví bị âm (tháng đã qua: số thật; tháng này/tháng tới: dự kiến sau khi trừ khoản sắp chi). */
+  const negativeMonths = (wallet?.months ?? []).filter((entry) => entry.endBalance < 0);
+  const firstNegativeProjected = negativeMonths.find((entry) => entry.projected);
   const monthIncomes = transactions.filter((transaction) => transaction.type === "INCOME");
   const monthExpenses = transactions.filter((transaction) => transaction.type === "EXPENSE");
   const monthLabel = new Intl.DateTimeFormat("vi-VN", { month: "long", year: "numeric" }).format(month);
@@ -1062,7 +1107,10 @@ function Dashboard({
           >
             <div className="card-heading"><span>Tổng thu {isCurrentMonth ? "tháng này" : monthLabel}</span><span className="summary-symbol">+</span></div>
             <strong className="amount">{formatCurrency(incomeTotal)}</strong>
-            <p className="card-caption">{monthIncomes.length} khoản thu · bấm để xem danh sách</p>
+            <p className="card-caption">
+              {monthIncomes.length + monthLoanEntries.incomes.length} khoản thu
+              {monthLoanEntries.incomes.length > 0 ? ` (có ${monthLoanEntries.incomes.length} khoản vay)` : ""} · bấm để xem danh sách
+            </p>
           </article>
           <article
             className={`summary-card summary-clickable${summaryDetail === "expense" ? " summary-active" : ""}`}
@@ -1071,7 +1119,10 @@ function Dashboard({
           >
             <div className="card-heading"><span>Tổng chi {isCurrentMonth ? "tháng này" : monthLabel}</span><span className="summary-symbol expense-symbol">-</span></div>
             <strong className="amount amount-expense">{expenseTotal > 0 ? "-" : ""}{formatCurrency(expenseTotal)}</strong>
-            <p className="card-caption">{monthExpenses.length} khoản chi · bấm để xem danh sách</p>
+            <p className="card-caption">
+              {monthExpenses.length + monthLoanEntries.expenses.length} khoản chi
+              {monthLoanEntries.expenses.length > 0 ? ` (có ${monthLoanEntries.expenses.length} lần trả nợ)` : ""} · bấm để xem danh sách
+            </p>
           </article>
           <article
             className={`summary-card summary-clickable${summaryDetail === "planned" ? " summary-active" : ""}`}
@@ -1087,7 +1138,7 @@ function Dashboard({
             </p>
           </article>
           <article
-            className={`summary-card balance-summary summary-clickable${walletRemaining < 0 ? " wallet-negative" : ""}${summaryDetail === "wallet" ? " summary-active" : ""}`}
+            className={`summary-card balance-summary summary-clickable${walletRemaining < 0 || firstNegativeProjected ? " wallet-negative" : ""}${summaryDetail === "wallet" ? " summary-active" : ""}`}
             aria-expanded={summaryDetail === "wallet"}
             {...cardButtonProps(() => toggleDetail("wallet"))}
           >
@@ -1095,8 +1146,10 @@ function Dashboard({
             <strong className="amount">{formatCurrency(walletRemaining)}</strong>
             <p className="card-caption">
               {walletRemaining < 0
-                ? "Không đủ tiền cho các khoản sắp chi!"
-                : "Số tiền đang có, đã trừ hết các khoản chi · bấm để xem cách tính"}
+                ? "Ví đang âm! · bấm để xem các tháng bị âm"
+                : firstNegativeProjected
+                  ? `Dự kiến âm ${formatCurrency(firstNegativeProjected.endBalance)} vào ${formatMonthKey(firstNegativeProjected.month).toLowerCase()} vì khoản sắp chi · bấm để xem`
+                  : "Số tiền đang có (đã tính tiền vay và trả nợ) · bấm để xem cách tính"}
             </p>
           </article>
           <article
@@ -1111,7 +1164,17 @@ function Dashboard({
 
         {(summaryDetail === "income" || summaryDetail === "expense") && (() => {
           const isIncome = summaryDetail === "income";
-          const list = [...(isIncome ? monthIncomes : monthExpenses)].sort((a, b) => b.occurredOn.localeCompare(a.occurredOn));
+          const list: LoanMoneyEntry[] = [
+            ...(isIncome ? monthIncomes : monthExpenses).map((transaction) => ({
+              key: `tx-${transaction.id}`,
+              date: transaction.occurredOn,
+              title: transaction.categoryName,
+              tag: transaction.targetName ?? "",
+              note: transaction.note,
+              amount: transaction.amount,
+            })),
+            ...(isIncome ? monthLoanEntries.incomes : monthLoanEntries.expenses),
+          ].sort((a, b) => b.date.localeCompare(a.date));
           return (
             <section className="content-card summary-detail" aria-label={isIncome ? "Danh sách khoản thu" : "Danh sách khoản chi"}>
               <div className="section-heading">
@@ -1125,18 +1188,18 @@ function Dashboard({
                 <p className="transaction-empty">{isIncome ? "Chưa có khoản thu nào trong tháng này." : "Chưa có khoản chi nào trong tháng này."}</p>
               ) : (
                 <div className="transaction-list">
-                  {list.map((transaction) => (
-                    <article className="transaction-row summary-detail-row" key={transaction.id}>
+                  {list.map((entry) => (
+                    <article className="transaction-row summary-detail-row" key={entry.key}>
                       <div className={`transaction-type-mark ${isIncome ? "income-mark" : "expense-mark"}`}>{isIncome ? "+" : "-"}</div>
                       <div className="transaction-description">
                         <strong>
-                          {transaction.categoryName}
-                          {transaction.targetName && <em className="transaction-target-tag">{transaction.targetName}</em>}
+                          {entry.title}
+                          {entry.tag && <em className="transaction-target-tag">{entry.tag}</em>}
                         </strong>
-                        <span>{formatDate(transaction.occurredOn)}{transaction.note ? ` · ${transaction.note}` : ""}</span>
+                        <span>{formatDate(entry.date)}{entry.note ? ` · ${entry.note}` : ""}</span>
                       </div>
                       <strong className={`transaction-amount ${isIncome ? "income-total" : "expense-total"}`}>
-                        {isIncome ? "+" : "-"}{formatCurrency(transaction.amount)}
+                        {isIncome ? "+" : "-"}{formatCurrency(entry.amount)}
                       </strong>
                     </article>
                   ))}
@@ -1201,16 +1264,49 @@ function Dashboard({
                     </li>
                   )}
                   {wallet.gold !== 0 && <li><span>Tiền mua vàng</span><b className="expense-total">−{formatCurrency(wallet.gold)}</b></li>}
-                  {wallet.pending !== 0 && (
-                    <li><span>Khoản sắp phải chi (giữ lại để chi)</span><b className="expense-total">−{formatCurrency(wallet.pending)}</b></li>
-                  )}
                   <li className={`wallet-formula-total${wallet.balance < 0 ? " wallet-negative" : ""}`}>
                     <span>= Tiền trong ví còn lại</span><b>{formatCurrency(wallet.balance)}</b>
                   </li>
+                  {wallet.pending !== 0 && (
+                    <>
+                      <li><span>Khoản sắp phải chi (chưa chi)</span><b className="expense-total">−{formatCurrency(wallet.pending)}</b></li>
+                      <li className={`wallet-formula-total${wallet.afterPending < 0 ? " wallet-negative" : ""}`}>
+                        <span>= Còn lại nếu chi hết khoản sắp chi</span><b>{formatCurrency(wallet.afterPending)}</b>
+                      </li>
+                    </>
+                  )}
                 </ul>
                 <p className="field-hint">
                   Con số này là tiền thật đang có trong ví, cộng dồn từ mọi tháng đến hôm nay, nên chuyển sang tháng khác vẫn giữ nguyên.
+                  Tiền vay được tính vào ví từ ngày vay và vẫn giữ nguyên khi trả nợ; mỗi lần trả nợ chỉ trừ đúng số tiền đã trả.
                 </p>
+                {wallet.months.length > 0 && (
+                  <>
+                    <h3 className="wallet-months-title">
+                      Ví cuối mỗi tháng
+                      {negativeMonths.length > 0 && (
+                        <span className="wallet-negative"> · {negativeMonths.length} tháng bị âm: {negativeMonths.map((entry) => formatMonthKey(entry.month)).join(", ")}</span>
+                      )}
+                    </h3>
+                    <ul className="wallet-formula wallet-months">
+                      {wallet.months.map((entry) => (
+                        <li key={entry.month} className={entry.endBalance < 0 ? "wallet-negative" : undefined}>
+                          <span>
+                            {formatMonthKey(entry.month)}
+                            {entry.projected ? " (dự kiến)" : ""}
+                            {entry.pendingDue > 0 ? ` · sắp chi −${formatCurrency(entry.pendingDue)}` : ""}
+                            {entry.endBalance < 0 ? " · ÂM" : ""}
+                          </span>
+                          <b className={entry.endBalance < 0 ? "expense-total" : "income-total"}>{formatCurrency(entry.endBalance)}</b>
+                        </li>
+                      ))}
+                    </ul>
+                    <p className="field-hint">
+                      Tháng đã qua là số dư thật cuối tháng. Tháng này và các tháng tới là dự kiến: tiền đang có trừ dần các khoản sắp chi
+                      (kể cả các kỳ trả nợ) theo tháng đến hạn, chưa tính khoản thu mới.
+                    </p>
+                  </>
+                )}
               </>
             ) : (
               <p className="transaction-empty">Đang tải...</p>

@@ -92,6 +92,9 @@ button { cursor: pointer; }
 .wallet-formula-total { border-bottom: 0 !important; border-top: 2px solid #426b4c; font-weight: 700; color: #2f4532 !important; font-size: 16px !important; }
 .wallet-formula-total b { color: #426b4c; }
 .wallet-formula-total.wallet-negative b { color: #c2412d; }
+.wallet-months-title { margin: 18px 0 4px; font-size: 15px; color: #2f4532; }
+.wallet-months-title .wallet-negative { color: #c2412d; font-weight: 600; font-size: 14px; }
+.wallet-months li.wallet-negative { background: #fdf0ed; color: #c2412d; font-weight: 600; }
 .debt-summary:hover, .debt-summary:focus-visible { border-color: #e7b9aa; }
 .debt-summary.has-debt .amount { color: #c2412d; }
 .loan-paid-off { opacity: .7; }

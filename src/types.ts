@@ -223,7 +223,10 @@ export type PlanningSummary = {
   wallet: WalletBreakdown;
 };
 
-/** balance = income − expense − pending − savingsNet − gold + borrowed − repaid. */
+/**
+ * balance = income − expense − savingsNet − gold + borrowed − repaid (tiền thật đang có, chưa trừ khoản sắp chi).
+ * afterPending = balance − pending.
+ */
 export type WalletBreakdown = {
   income: number;
   expense: number;
@@ -233,6 +236,17 @@ export type WalletBreakdown = {
   borrowed: number;
   repaid: number;
   balance: number;
+  afterPending: number;
+  /** Ví cuối mỗi tháng: tháng đã qua là số thật, tháng này và tháng tới là dự kiến (đã trừ khoản sắp chi đến hạn). */
+  months: WalletMonth[];
+};
+
+export type WalletMonth = {
+  /** YYYY-MM */
+  month: string;
+  pendingDue: number;
+  endBalance: number;
+  projected: boolean;
 };
 
 // ----- Khoản vay -----
