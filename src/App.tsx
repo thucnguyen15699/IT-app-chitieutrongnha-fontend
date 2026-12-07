@@ -27,6 +27,7 @@ import {
   getMyFamilies,
   getMyInvitations,
   getLoans,
+  repayLoan,
   createFamily,
   leaveFamily,
   getPlannedExpenses,
@@ -70,6 +71,18 @@ const formatCompactCurrency = (amount: number) => {
 
 /** Gia đình đang chọn (khi một người ở nhiều gia đình), nhớ cho lần mở sau. */
 const FAMILY_KEY = "nhaminh_family_id";
+
+/** Lựa chọn "Trả nợ khoản vay" trong ô danh mục chi: không phải danh mục thật, lưu thành lần trả của khoản vay. */
+const LOAN_REPAYMENT_CATEGORY = "loan-repayment";
+
+/** Số tiền gợi ý khi trả một khoản vay: trả dần thì theo kỳ, trả một lần thì toàn bộ số còn nợ. */
+function suggestedRepayment(loan: Loan | undefined) {
+  if (!loan) return "";
+  const value = loan.repaymentMode === "INSTALLMENT" && loan.installmentAmount
+    ? Math.min(loan.installmentAmount, loan.remaining)
+    : loan.remaining;
+  return formatAmountInput(String(value));
+}
 
 /** Tiền vay (khoản thu) hoặc một lần trả nợ (khoản chi) hiện trong danh sách thu/chi của tháng. */
 type LoanMoneyEntry = { key: string; date: string; title: string; tag: string; note: string | null; amount: number };
@@ -514,6 +527,7 @@ function Dashboard({
   const [transactionType, setTransactionType] = useState<TransactionType>("EXPENSE");
   const [categories, setCategories] = useState<TransactionCategory[]>([]);
   const [categoryId, setCategoryId] = useState("");
+  const [repayLoanId, setRepayLoanId] = useState("");
   const [targets, setTargets] = useState<SpendingTarget[]>([]);
   const [targetId, setTargetId] = useState("");
   const [addingTarget, setAddingTarget] = useState(false);
@@ -586,8 +600,23 @@ function Dashboard({
       else current.expense += transaction.amount;
       totals.set(transaction.occurredOn, current);
     }
+    // Tiền vay và các lần trả nợ cũng hiện trên lịch, để không ghi lại lần nữa thành khoản thu/chi.
+    for (const kind of ["income", "expense"] as const) {
+      for (const entry of kind === "income" ? monthLoanEntries.incomes : monthLoanEntries.expenses) {
+        const current = totals.get(entry.date) ?? { income: 0, expense: 0 };
+        current[kind] += entry.amount;
+        totals.set(entry.date, current);
+      }
+    }
     return totals;
-  }, [transactions]);
+  }, [transactions, monthLoanEntries]);
+  const selectedLoanEntries = [
+    ...monthLoanEntries.incomes.map((entry) => ({ ...entry, isIncome: true })),
+    ...monthLoanEntries.expenses.map((entry) => ({ ...entry, isIncome: false })),
+  ].filter((entry) => entry.date === selectedDate);
+  const openLoans = loans.filter((loan) => !loan.paidOff);
+  const repayingLoan = openLoans.find((loan) => String(loan.id) === repayLoanId);
+  const isRepayment = transactionType === "EXPENSE" && editingTransactionId === null && categoryId === LOAN_REPAYMENT_CATEGORY;
   const selectedDayTotals = dailyTotals.get(selectedDate);
   // Khoản sắp phải chi theo ngày hạn — hiện trên lịch bằng màu cam, khác thu/chi đã ghi.
   const plannedByDay = useMemo(() => {
@@ -809,7 +838,8 @@ function Dashboard({
         if (active) {
           setCategories(availableCategories);
           setCategoryId((current) =>
-            availableCategories.some((category) => String(category.id) === current)
+            (transactionType === "EXPENSE" && current === LOAN_REPAYMENT_CATEGORY)
+              || availableCategories.some((category) => String(category.id) === current)
               ? current
               : availableCategories[0] ? String(availableCategories[0].id) : "",
           );
@@ -877,7 +907,21 @@ function Dashboard({
     setMonth(new Date(year, monthNumber - 1, 1));
   }
 
+  /** Chọn khoản vay để trả: điền sẵn số tiền gợi ý, nhưng không đè lên số người dùng đã tự nhập. */
+  function chooseRepayLoan(id: string) {
+    const next = openLoans.find((loan) => String(loan.id) === id);
+    setAmount((current) => (current === "" || current === suggestedRepayment(repayingLoan) ? suggestedRepayment(next) : current));
+    setRepayLoanId(id);
+  }
+
+  function chooseCategory(id: string) {
+    setCategoryId(id);
+    if (id !== LOAN_REPAYMENT_CATEGORY) chooseRepayLoan("");
+    else if (openLoans.length === 1) chooseRepayLoan(String(openLoans[0].id));
+  }
+
   function startEditing(transaction: FamilyTransaction) {
+    setRepayLoanId("");
     setTransactionError("");
     setTransactionNotice("");
     setEditingTransactionId(transaction.id);
@@ -955,6 +999,20 @@ function Dashboard({
     setTransactionNotice("");
     setTransactionBusy(true);
     try {
+      if (isRepayment) {
+        if (!repayingLoan) throw new Error("Hãy chọn khoản nợ cần trả.");
+        const paid = Number(amount.replaceAll(",", ""));
+        const overview = await repayLoan(token, repayingLoan.id, { amount: paid, paidOn: selectedDate, note });
+        const remaining = overview.loans.find((loan) => loan.id === repayingLoan.id)?.remaining ?? 0;
+        setLoans(overview.loans);
+        setRepayLoanId("");
+        setCategoryId(categories[0] ? String(categories[0].id) : "");
+        setAmount("");
+        setNote("");
+        setStatsVersion((version) => version + 1);
+        setTransactionNotice(`Đã trả ${formatCurrency(paid)} cho ${repayingLoan.lenderName}. ${remaining > 0 ? `Còn nợ ${formatCurrency(remaining)}.` : "Đã trả hết khoản này."}`);
+        return;
+      }
       const request = {
         type: transactionType,
         categoryId: Number(categoryId),
@@ -1372,7 +1430,7 @@ function Dashboard({
                 type="button"
                 className={transactionType === "INCOME" ? "active income-choice" : ""}
                 aria-pressed={transactionType === "INCOME"}
-                onClick={() => setTransactionType("INCOME")}
+                onClick={() => { chooseRepayLoan(""); setTransactionType("INCOME"); }}
               >Khoản thu</button>
             </div>
             <form className="transaction-form" onSubmit={handleTransactionSubmit}>
@@ -1397,8 +1455,11 @@ function Dashboard({
                 id="transaction-category"
                 value={categoryId}
                 required
-                onChange={(event) => setCategoryId(event.target.value)}
+                onChange={(event) => chooseCategory(event.target.value)}
               >
+                {transactionType === "EXPENSE" && editingTransactionId === null && (
+                  <option value={LOAN_REPAYMENT_CATEGORY}>Trả nợ (chọn khoản vay)</option>
+                )}
                 {categories.map((category) => <option value={category.id} key={category.id}>{category.name}</option>)}
               </select>
               {addingCategory && (
@@ -1423,7 +1484,26 @@ function Dashboard({
                   <button type="button" className="button button-install" onClick={() => { setAddingCategory(false); setNewCategoryName(""); }}>Hủy</button>
                 </div>
               )}
-              {transactionType === "EXPENSE" && (
+              {isRepayment && (openLoans.length === 0 ? (
+                <p className="field-hint">
+                  Không có khoản vay nào còn nợ.{" "}
+                  <button type="button" className="link-button inline" onClick={() => goTo("loans")}>Thêm khoản vay</button>
+                </p>
+              ) : (
+                <>
+                  <label htmlFor="transaction-loan">Trả cho khoản nợ nào?</label>
+                  <select id="transaction-loan" value={repayingLoan ? repayLoanId : ""} required onChange={(event) => chooseRepayLoan(event.target.value)}>
+                    <option value="" disabled>-- Chọn khoản nợ --</option>
+                    {openLoans.map((loan) => (
+                      <option value={loan.id} key={loan.id}>
+                        {loan.lenderName}{loan.note ? ` · ${loan.note}` : ""} — còn nợ {formatCurrency(loan.remaining)}
+                      </option>
+                    ))}
+                  </select>
+                  <small className="field-hint">Số tiền trả sẽ tự trừ vào khoản vay này, không cần ghi thêm ở mục Khoản vay.</small>
+                </>
+              ))}
+              {transactionType === "EXPENSE" && !isRepayment && (
                 <>
                   <span className="transaction-field-label" id="transaction-target-label">Chi cho ai?</span>
                   <div className="target-chips" role="radiogroup" aria-labelledby="transaction-target-label">
@@ -1481,14 +1561,14 @@ function Dashboard({
                 onChange={handleAmountChange}
               />
               <label htmlFor="transaction-note">
-                Ghi chú {transactionType === "EXPENSE" ? "(món đã mua hoặc việc đã chi)" : "(không bắt buộc)"}
+                Ghi chú {transactionType === "EXPENSE" && !isRepayment ? "(món đã mua hoặc việc đã chi)" : "(không bắt buộc)"}
               </label>
               <input
                 id="transaction-note"
                 value={note}
-                required={transactionType === "EXPENSE"}
-                maxLength={500}
-                placeholder={transactionType === "EXPENSE" ? "Ví dụ: mua thịt, đóng học..." : "Ví dụ: lương tháng 11"}
+                required={transactionType === "EXPENSE" && !isRepayment}
+                maxLength={isRepayment ? 255 : 500}
+                placeholder={isRepayment ? "Ví dụ: trả đợt 1" : transactionType === "EXPENSE" ? "Ví dụ: mua thịt, đóng học..." : "Ví dụ: lương tháng 11"}
                 onChange={(event) => setNote(event.target.value)}
               />
               {transactionError && <div className="form-error" role="alert">{transactionError}</div>}
@@ -1503,9 +1583,9 @@ function Dashboard({
                 <button
                   className="button button-primary transaction-submit"
                   type="submit"
-                  disabled={transactionBusy || selectedIsFuture || !categories.some((category) => String(category.id) === categoryId)}
+                  disabled={transactionBusy || selectedIsFuture || (isRepayment ? !repayingLoan : !categories.some((category) => String(category.id) === categoryId))}
                 >
-                  {transactionBusy ? "Đang lưu..." : editingTransactionId !== null ? "Lưu thay đổi" : transactionType === "INCOME" ? "Lưu khoản thu" : "Lưu khoản chi"}
+                  {transactionBusy ? "Đang lưu..." : editingTransactionId !== null ? "Lưu thay đổi" : isRepayment ? "Lưu trả nợ" : transactionType === "INCOME" ? "Lưu khoản thu" : "Lưu khoản chi"}
                 </button>
                 {editingTransactionId !== null && (
                   <button className="button button-install transaction-cancel" type="button" onClick={cancelEditing} disabled={transactionBusy}>
@@ -1556,9 +1636,26 @@ function Dashboard({
                 </article>
               ))}
             </div>
-          ) : !selectedDayPlanned ? (
+          ) : !selectedDayPlanned && selectedLoanEntries.length === 0 ? (
             <p className="transaction-empty">Chưa có giao dịch trong ngày này.</p>
           ) : null}
+          {selectedLoanEntries.length > 0 && (
+            <div className="transaction-list">
+              {selectedLoanEntries.map((entry) => (
+                <article className="transaction-row" key={entry.key}>
+                  <div className={`transaction-type-mark ${entry.isIncome ? "income-mark" : "expense-mark"}`}>{entry.isIncome ? "+" : "-"}</div>
+                  <div className="transaction-description">
+                    <strong>{entry.title}<em className="transaction-target-tag">{entry.tag}</em></strong>
+                    <span>{entry.note || "Ghi trong mục Khoản vay"}</span>
+                  </div>
+                  <strong className={`transaction-amount ${entry.isIncome ? "income-total" : "expense-total"}`}>
+                    {entry.isIncome ? "+" : "-"}{formatCurrency(entry.amount)}
+                  </strong>
+                  <button className="transaction-edit-button" type="button" onClick={() => goTo("loans")}>Xem</button>
+                </article>
+              ))}
+            </div>
+          )}
           {selectedDayPlanned && (
             <div className="transaction-list planned-day-list">
               {selectedDayPlanned.items.map((item) => (
